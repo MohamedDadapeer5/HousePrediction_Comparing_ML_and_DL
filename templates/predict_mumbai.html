@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Predict - Mumbai House Price Predictor</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
+    <style>
+        /* minimal styling re-used from predict.html */
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background: linear-gradient(135deg, #f5f7fa 0%, #c3cfe2 100%); }
+        .main-container { background: rgba(255,255,255,0.95); border-radius: 20px; box-shadow: 0 20px 40px rgba(0,0,0,0.1); margin: 2rem auto; max-width: 800px; }
+        .header { text-align: center; margin-bottom: 2rem; padding: 2rem 2rem 0; }
+        .form-container { background: white; border-radius: 15px; padding: 2rem; box-shadow: 0 10px 30px rgba(0,0,0,0.1); }
+        .form-label { font-weight: 600; color: #2c3e50; margin-bottom: 0.5rem; }
+        .form-control, .form-select { border: 2px solid #e9ecef; border-radius: 10px; padding: 0.75rem; }
+        .btn-predict { background: linear-gradient(45deg,#667eea,#764ba2); border:none; border-radius:10px; padding:1rem 2rem; width:100%; color:white; }
+        /* Mumbai result card borders */
+        .mumbai-card {
+            border: 3px solid #0b63d6; /* blue default */
+            border-radius: 18px;
+            padding: 1rem;
+        }
+        .mumbai-card.best {
+            border-color: #16a34a; /* green for best */
+            box-shadow: 0 10px 30px rgba(22,163,74,0.08);
+        }
+    </style>
+</head>
+<body>
+    <nav class="navbar navbar-expand-lg navbar-light fixed-top" style="background: rgba(255,255,255,0.95);">
+        <div class="container">
+            <a class="navbar-brand" href="{{ url_for('home') }}"><i class="fas fa-home"></i> Mumbai House Predictor</a>
+            <div class="collapse navbar-collapse" id="navbarNav">
+                <ul class="navbar-nav ms-auto">
+                    <li class="nav-item"><a class="nav-link" href="{{ url_for('home') }}">Home</a></li>
+                    <li class="nav-item"><a class="nav-link active" href="{{ url_for('predict_mumbai') }}">Predict</a></li>
+                </ul>
+            </div>
+        </div>
+    </nav>
+
+    <div class="container" style="margin-top: 90px;">
+        <div class="main-container">
+            <div class="header">
+                <h1><i class="fas fa-city me-3"></i>Mumbai House Price Prediction</h1>
+                <p>Enter details (fields inferred from the Mumbai dataset):</p>
+            </div>
+
+            <div class="form-container">
+                <form method="post">
+                    <div class="row">
+                        <div class="col-md-6 mb-3">
+                            <label for="bhk" class="form-label">BHK (Number of bedrooms)</label>
+                            <input type="number" id="bhk" name="bhk" class="form-control" min="1" max="10" required>
+                        </div>
+                        <div class="col-md-6 mb-3">
+                            <label for="type" class="form-label">Type (Area Type)</label>
+                            <select id="type" name="type" class="form-select" required>
+                                <option value="">Select Type</option>
+                                {% for t in area_types %}
+                                <option value="{{ t }}">{{ t }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="row">
+                        <div class="col-md-6 mb-3">
+                            <label for="locality" class="form-label">Locality</label>
+                            <select id="locality" name="locality" class="form-select" required>
+                                <option value="">Select Locality</option>
+                                {% for loc in locations %}
+                                <option value="{{ loc }}">{{ loc }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <!-- Total square feet will be estimated from dataset -->
+                        <div class="col-md-6 mb-3">
+                            <label for="status" class="form-label">Status / Availability</label>
+                            <select id="status" name="status" class="form-select">
+                                <option value="Ready to move">Ready to move</option>
+                                <option value="Under Construction">Under Construction</option>
+                                <option value="New">New</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="row">
+                        <div class="col-md-12 mb-3">
+                            <label class="form-label">Estimated Details</label>
+                            <div class="form-control">
+                                <div id="est_sqft">&nbsp;</div>
+                                <div id="est_bath">&nbsp;</div>
+                                <div id="est_balcony">&nbsp;</div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <button type="submit" class="btn-predict">Predict Mumbai Price</button>
+                </form>
+
+                <div class="mt-3">
+                    {% if prediction_stats %}
+                    <div class="result-container show" style="background: linear-gradient(180deg,#2ecc71 0%, #27ae60 100%); padding:30px; border-radius:16px; color:#fff;">
+                        <h2 style="text-align:center; font-weight:700; margin-bottom:20px;">🔮 Prediction Results</h2>
+                        <div class="row g-4">
+                            {% set items = prediction_stats['results'].items()|list %}
+                            {% for i in range(0, items|length) %}
+                                {% set model = items[i][0] %}
+                                {% set price = items[i][1] %}
+                                <div class="col-lg-6 col-md-6">
+                                    <div class="p-4 mumbai-card {% if model == prediction_stats['best_model'] %}best{% endif %}" style="background:#fff; height:220px; display:flex; flex-direction:column; justify-content:center; align-items:start; box-shadow:0 10px 30px rgba(0,0,0,0.08);">
+                                        <div style="display:flex; align-items:center; width:100%; justify-content:space-between;">
+                                            <div style="font-weight:700; font-size:1.25rem; color:#111;">
+                                                {% if model == 'Linear Regression' %}📈{% elif model == 'Random Forest' %}🌳{% elif model == 'Gradient Boosting' %}🌱{% elif model == 'XGBoost' %}🏆{% else %}🤖{% endif %}
+                                                <span style="margin-left:10px;">{{ model }}</span>
+                                            </div>
+                                            {% if model == prediction_stats['best_model'] %}
+                                                <div style="background:#16a34a; color:white; padding:6px 10px; border-radius:8px; font-weight:700; font-size:0.9rem;">Best</div>
+                                            {% endif %}
+                                        </div>
+                                        <div style="margin-top:18px; font-size:2.4rem; font-weight:800; color: {% if model == prediction_stats['best_model'] %}#16a34a{% else %}#0b63d6{% endif %};">₹ {{ price|format_lakhs }} Lakhs</div>
+                                    </div>
+                                </div>
+                            {% endfor %}
+                        </div>
+                        <div style="text-align:center; margin-top:18px; color:#fff; font-weight:700;">
+                            Best Model: <span style="font-weight:900;">{{ prediction_stats['best_model'] }}</span>
+                            &nbsp;&nbsp;•&nbsp;&nbsp; Mean Prediction: ₹ {{ prediction_stats['mean_prediction']|format_lakhs }} Lakhs
+                        </div>
+
+                        <!-- Charts -->
+                        <div style="margin-top:22px; background:transparent;">
+                            <div class="row">
+                                {% for idx in range(0, prediction_stats['chart_files']|length) %}
+                                    <div class="col-md-4 mb-3">
+                                        <img src="{{ url_for('static', filename=prediction_stats['chart_files'][idx]) }}" class="img-fluid rounded shadow" />
+                                    </div>
+                                {% endfor %}
+                            </div>
+                        </div>
+
+                        <!-- SHAP for best model only -->
+                        <div style="margin-top:20px; background:rgba(255,255,255,0.95); padding:18px; border-radius:12px; color:#111;">
+                            <h4 style="font-weight:700;">SHAP Explainability: {{ prediction_stats['best_model'] }}</h4>
+                            {% set shap_files = prediction_stats['shap_charts_by_model'].get(prediction_stats['best_model'], []) %}
+                            {% if shap_files|length > 0 %}
+                                <div style="display:flex; gap:12px; flex-wrap:wrap;">
+                                    {% for f in shap_files %}
+                                        <div style="flex:1 1 300px;">
+                                            <img src="{{ url_for('static', filename=f) }}" class="img-fluid rounded shadow" />
+                                        </div>
+                                    {% endfor %}
+                                </div>
+                            {% else %}
+                                <p class="text-muted">SHAP explanation not available for this model.</p>
+                            {% endif %}
+                        </div>
+                    </div>
+                    {% else %}
+                        {% with messages = get_flashed_messages(with_categories=true) %}
+                            {% if messages %}
+                                {% for category, message in messages %}
+                                    <div class="alert alert-{{ 'success' if category == 'success' else 'danger' }}">{{ message }}</div>
+                                {% endfor %}
+                            {% endif %}
+                        {% endwith %}
+                    {% endif %}
+                </div>
+                <!-- How It Works panel -->
+                <div style="margin-top:24px;">
+                    <div style="background: linear-gradient(135deg,#6b73ff 0%, #764ba2 100%); padding:24px; border-radius:12px; color:#fff; box-shadow:0 10px 30px rgba(0,0,0,0.08);">
+                        <h3 style="font-weight:800;"><i class="fas fa-lightbulb"></i> How It Works</h3>
+                        <ul style="margin-top:12px; list-style:none; padding-left:0;">
+                            <li style="margin:8px 0;"><span style="display:inline-block; width:22px; height:22px; background:#ff6b6b; border-radius:50%; text-align:center; color:#fff; margin-right:12px;">✓</span>Our AI analyzes properties across Mumbai</li>
+                            <li style="margin:8px 0;"><span style="display:inline-block; width:22px; height:22px; background:#ff6b6b; border-radius:50%; text-align:center; color:#fff; margin-right:12px;">✓</span>Considers location, size, and amenities</li>
+                            <li style="margin:8px 0;"><span style="display:inline-block; width:22px; height:22px; background:#ff6b6b; border-radius:50%; text-align:center; color:#fff; margin-right:12px;">✓</span>Uses advanced ML models for accurate estimates</li>
+                            <li style="margin:8px 0;"><span style="display:inline-block; width:22px; height:22px; background:#ff6b6b; border-radius:50%; text-align:center; color:#fff; margin-right:12px;">✓</span>Provides explainability via SHAP for the best model</li>
+                        </ul>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+<script>
+    // Client-side preview using locality_stats passed from server
+    const localityStats = {{ locality_stats | tojson | safe }};
+    const balconyMedian = {{ balcony_median | default(0) }};
+
+    function updatePreview() {
+        const bhk = parseInt(document.getElementById('bhk').value) || 2;
+        const locality = document.getElementById('locality').value;
+        let estSqft = null;
+        if (locality && localityStats[locality]) {
+            estSqft = localityStats[locality];
+        } else {
+            estSqft = bhk * 500; // fallback heuristic
+        }
+        let estBath = Math.max(1, Math.round(bhk * 0.7));
+        let estBalcony = balconyMedian || 0;
+        document.getElementById('est_sqft').innerText = estSqft.toFixed(0) + ' sqft';
+        document.getElementById('est_bath').innerText = estBath + ' bathrooms';
+        document.getElementById('est_balcony').innerText = estBalcony + ' balconies';
+    }
+
+    document.addEventListener('DOMContentLoaded', function() {
+        const bhkInput = document.getElementById('bhk');
+        const localitySelect = document.getElementById('locality');
+        if (bhkInput) bhkInput.addEventListener('input', updatePreview);
+        if (localitySelect) localitySelect.addEventListener('change', updatePreview);
+        updatePreview();
+    });
+</script>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/js/bootstrap.bundle.min.js"></script>
+</body>
+</html>
