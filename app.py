@@ -1,4 +1,6 @@
 from flask import Flask, render_template, request, jsonify, redirect, url_for, session, flash
+import logging
+import sys
 import pandas as pd
 import numpy as np
 from sklearn.preprocessing import StandardScaler, LabelEncoder
@@ -22,6 +24,33 @@ import matplotlib.pyplot as plt
 # Initialize Flask app early so other modules (tests) can import it
 app = Flask(__name__)
 app.secret_key = os.environ.get('FLASK_SECRET', 'dev-secret')
+
+# Configure simple console logging so API requests/responses show up in the terminal
+handler = logging.StreamHandler(sys.stdout)
+handler.setLevel(logging.INFO)
+handler.setFormatter(logging.Formatter('%(asctime)s %(levelname)s %(name)s %(message)s'))
+if not any(isinstance(h, logging.StreamHandler) for h in app.logger.handlers):
+    app.logger.addHandler(handler)
+app.logger.setLevel(logging.INFO)
+logging.getLogger('werkzeug').addHandler(handler)
+logging.getLogger('werkzeug').setLevel(logging.INFO)
+
+
+@app.before_request
+def log_request_info():
+    try:
+        app.logger.info('Incoming request: %s %s from %s', request.method, request.path, request.remote_addr)
+    except Exception:
+        pass
+
+
+@app.after_request
+def log_response_info(response):
+    try:
+        app.logger.info('Response: %s %s -> %s', request.method, request.path, response.status)
+    except Exception:
+        pass
+    return response
 
 # SQLAlchemy instance (project may use it later). If not configured, db operations will be no-ops.
 db = SQLAlchemy()
@@ -1411,34 +1440,80 @@ def predict_mumbai():
                             model_charts.append(os.path.basename(fn2))
                         finally:
                             plt.close()
-                # Linear Regression
-                elif most_stable == 'Linear Regression':
-                    # scale input if a scaler exists
-                    X_for_expl = features_np
-                    if 'Linear Regression' in mumbai_models and mumbai_scaler is not None:
-                        try:
-                            X_for_expl = mumbai_scaler.transform(input_df[mumbai_feature_cols])
-                        except Exception:
-                            X_for_expl = features_np
-                    explainer = shap.KernelExplainer(mdl.predict, X_for_expl)
-                    shap_values = explainer.shap_values(X_for_expl)
-                    exp_val = getattr(explainer, 'expected_value', None)
+                # Linear Regression or ANN: use KernelExplainer (works for any model but can be slow)
+                elif most_stable == 'Linear Regression' or most_stable.lower().startswith('ann'):
+                    # Prepare features for explainer and a small background dataset
+                    feature_names = mumbai_feature_cols
                     try:
-                        if isinstance(exp_val, (list, tuple, np.ndarray)):
-                            exp_val = float(np.array(exp_val).ravel()[0])
+                        if mumbai_df is not None and len(mumbai_df) > 0:
+                            bg_df = mumbai_df[feature_names].dropna()
+                            if len(bg_df) > 50:
+                                bg_df = bg_df.sample(50)
+                            background = bg_df.values
                         else:
-                            exp_val = float(exp_val)
+                            background = np.zeros((1, len(feature_names)))
                     except Exception:
-                        exp_val = None
-                    sv = shap_values[0] if isinstance(shap_values, (list, tuple)) else shap_values
+                        background = np.zeros((1, len(feature_names)))
+
+                    # Build predict wrapper that applies scaler when needed
+                    def _predict_wrapper(X_in):
+                        X_arr = np.array(X_in)
+                        try:
+                            if most_stable == 'Linear Regression' or most_stable.lower().startswith('ann'):
+                                if mumbai_scaler is not None:
+                                    return mdl.predict(mumbai_scaler.transform(X_arr))
+                                else:
+                                    return mdl.predict(X_arr)
+                            else:
+                                return mdl.predict(X_arr)
+                        except Exception:
+                            out = []
+                            for row in X_arr:
+                                try:
+                                    out.append(float(mdl.predict(row.reshape(1, -1))[0]))
+                                except Exception:
+                                    out.append(0.0)
+                            return np.array(out)
+
                     try:
-                        plt.figure(figsize=(8,3))
-                        shap.force_plot(exp_val, sv[0], features_np[0], feature_names=feature_names, matplotlib=True, show=False)
-                        fn = os.path.join('static', f'mumbai_shap_force_{most_stable.replace(" ", "_").lower()}.png')
-                        plt.savefig(fn, bbox_inches='tight')
-                        model_charts.append(os.path.basename(fn))
-                    finally:
-                        plt.close()
+                        # keep background small to limit KernelExplainer cost
+                        if hasattr(background, 'shape') and background.shape[0] > 20:
+                            background = background[:20]
+                        explainer = shap.KernelExplainer(_predict_wrapper, background)
+                        # Use the actual instance(s) we want explanations for
+                        X_for_expl = input_df[feature_names].values
+                        shap_values = explainer.shap_values(X_for_expl)
+                        exp_val = getattr(explainer, 'expected_value', None)
+                    except Exception as _se:
+                        shap_values = None
+                        exp_val = None
+                        app.logger.exception('SHAP KernelExplainer failed for %s: %s', most_stable, _se)
+
+                    if shap_values is not None:
+                        sv = shap_values[0] if isinstance(shap_values, (list, tuple)) else shap_values
+                        try:
+                            plt.figure(figsize=(8,3))
+                            shap.force_plot(exp_val, sv[0], X_for_expl[0], feature_names=feature_names, matplotlib=True, show=False)
+                            fn = os.path.join('static', f'mumbai_shap_force_{most_stable.replace(" ", "_").lower()}.png')
+                            plt.savefig(fn, bbox_inches='tight')
+                            model_charts.append(os.path.basename(fn))
+                        finally:
+                            plt.close()
+                        try:
+                            plt.figure(figsize=(8,5))
+                            # waterfall plotting helper (use legacy if available)
+                            try:
+                                shap.plots._waterfall.waterfall_legacy(exp_val if exp_val is not None else 0, sv[0], X_for_expl[0], feature_names=feature_names, show=False)
+                            except Exception:
+                                try:
+                                    shap.plots.waterfall(sv[0], max_display=len(feature_names))
+                                except Exception:
+                                    pass
+                            fn2 = os.path.join('static', f'mumbai_shap_waterfall_{most_stable.replace(" ", "_").lower()}.png')
+                            plt.savefig(fn2, bbox_inches='tight')
+                            model_charts.append(os.path.basename(fn2))
+                        finally:
+                            plt.close()
 
                 shap_charts_by_model[most_stable] = model_charts
         except Exception as shap_ex:
